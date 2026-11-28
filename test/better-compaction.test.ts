@@ -1461,6 +1461,83 @@ describe("edit-aware prefix rebuild (issue #3: context_edit projections)", () =>
 	});
 });
 
+describe("hand-edited summaries", () => {
+	const projectWith = (name: string, section: Record<string, unknown>) => {
+		const cwd = join(tmp, name);
+		mkdirSync(join(cwd, ".pi"), { recursive: true });
+		writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ betterCompaction: section }));
+		return cwd;
+	};
+
+	test("reviewSummary opens the editor with the generated summary and stores the edit", async () => {
+		const cwd = projectWith("review-on", { reviewSummary: true });
+		const api = freshExtension();
+		const prompts: Array<{ title: string; text: string }> = [];
+		const base = makeCtx({ sessionId: "review-on", cwd, notify: () => {}, messages: [] });
+		const ctx = {
+			...base, mode: "tui",
+			ui: { ...base.ui, editor: async (title: string, text: string) => (prompts.push({ title, text }), `${text}\nEDITED`) },
+		};
+		const result = await fire(api, "session_before_compact", beforeCompactEvent("entry-2"), ctx) as { compaction: { summary: string } };
+		expect(prompts).toHaveLength(1);
+		expect(prompts[0]!.text).toContain("## Goal");
+		expect(result.compaction.summary).toBe(`${prompts[0]!.text}\nEDITED`);
+	});
+
+	test("cancelling the review keeps the generated summary", async () => {
+		const cwd = projectWith("review-cancel", { reviewSummary: true });
+		const api = freshExtension();
+		const base = makeCtx({ sessionId: "review-cancel", cwd, notify: () => {}, messages: [] });
+		const ctx = { ...base, mode: "tui", ui: { ...base.ui, editor: async () => undefined } };
+		const result = await fire(api, "session_before_compact", beforeCompactEvent("entry-2"), ctx) as { compaction: { summary: string } };
+		expect(result.compaction.summary).toContain("## Goal");
+	});
+
+	test("no review outside the main TUI, when disabled, or when the turn is retried", async () => {
+		for (const [name, section, mode, willRetry] of [
+			["review-print", { reviewSummary: true }, "print", false],
+			["review-off", {}, "tui", false],
+			["review-retry", { reviewSummary: true }, "tui", true],
+		] as const) {
+			const api = freshExtension();
+			const base = makeCtx({ sessionId: name, cwd: projectWith(name, section), notify: () => {}, messages: [] });
+			let opened = false;
+			const ctx = { ...base, mode, ui: { ...base.ui, editor: async () => ((opened = true), "x") } };
+			await fire(api, "session_before_compact", { ...beforeCompactEvent("entry-2"), willRetry }, ctx);
+			expect(opened, name).toBe(false);
+		}
+	});
+
+	test("/bc edit next reviews exactly one compaction without touching settings", async () => {
+		const cwd = projectWith("edit-next", {});
+		const api = freshExtension();
+		let opened = 0;
+		const base = makeCtx({ sessionId: "edit-next", cwd, notify: () => {}, messages: [] });
+		const ctx = { ...base, mode: "tui", ui: { ...base.ui, editor: async (_t: string, text: string) => (opened++, `${text}\nNEXT`) } };
+		await api.commands.get("bc")!.handler("edit next", ctx);
+		expect(JSON.parse(readFileSync(join(cwd, ".pi", "settings.json"), "utf8")).betterCompaction).toEqual({});
+		// A retried turn does not open the editor and does not consume the one-shot.
+		await fire(api, "session_before_compact", { ...beforeCompactEvent("entry-2"), willRetry: true }, ctx);
+		expect(opened).toBe(0);
+		const first = await fire(api, "session_before_compact", beforeCompactEvent("entry-2"), ctx) as { compaction: { summary: string } };
+		expect(opened).toBe(1);
+		expect(first.compaction.summary.endsWith("NEXT")).toBe(true);
+		const second = await fire(api, "session_before_compact", beforeCompactEvent("entry-2"), ctx) as { compaction: { summary: string } };
+		expect(opened).toBe(1);
+		expect(second.compaction.summary.endsWith("NEXT")).toBe(false);
+	});
+
+	test("/bc edit on|off writes the setting", async () => {
+		const cwd = projectWith("edit-toggle", {});
+		const api = freshExtension();
+		const ctx = makeCtx({ sessionId: "edit-toggle", cwd, notify: () => {}, messages: [] });
+		await api.commands.get("bc")!.handler("edit on", ctx);
+		expect(JSON.parse(readFileSync(join(cwd, ".pi", "settings.json"), "utf8")).betterCompaction.reviewSummary).toBe(true);
+		await api.commands.get("bc")!.handler("edit off", ctx);
+		expect(JSON.parse(readFileSync(join(cwd, ".pi", "settings.json"), "utf8")).betterCompaction.reviewSummary).toBe(false);
+	});
+});
+
 describe("file inventory", () => {
 	const env = (exists: (path: string) => boolean = () => true) => ({ cwd: "/work/project", home: "/home/amby", exists });
 	const expand = (line: string) => {

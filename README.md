@@ -124,6 +124,8 @@ pi update --extensions   # reconcile to the pinned ref later
 | `/bc files full\|compact\|none` | Choose the file inventory appended to each summary (see below) |
 | `/bc report on\|off` | Show / hide the post-compaction report message (timing and cache read) |
 | `/bc idle on\|off` | Enable / disable idle compaction |
+| `/bc edit on\|off` | Open each generated summary in the editor to review/edit it before it is saved (main TUI only) |
+| `/bc edit next` | Review only the next summary, then turn review off again (this session, not saved to settings) |
 
 `/bc` writes to the settings file that **currently provides** the
 `betterCompaction` section — the project file (`.pi/settings.json`) if it
@@ -155,8 +157,18 @@ compaction time, so they apply at the **next compaction** without restarting.
 | `enabled` | `true` | `false` → the extension stays silent and pi's built-in compaction runs instead |
 | `report` | `true` | `false` → don't append the "Compaction completed in Xs ..." message to the chat after a compaction (toggle with `/bc report off`) |
 | `thinking` | `"inherit"` | `"inherit"` keeps the session level and asks for brief thinking. `"off"` uses an append-only effort update on supported native OpenAI models (`none`, or the lowest supported effort) and Anthropic models (`low`). Other models use prompt-only steering. The top-level thinking/effort never changes — see below |
+| `reviewSummary` | `false` | `true` → open the generated summary in the TUI editor before saving; cancel or save empty to keep it as generated. Main TUI only, and skipped when the aborted turn is retried (toggle with `/bc edit on`) |
 | `files` | `"full"` | File inventory appended to the summary: `"full"` (pi's format), `"compact"`, or `"none"` — see below |
 | `summaryMaxTokens` | `8192` | Requested generation budget; integer of at least `1024`. The prompt targets half the budget for summary text (default **4096 tokens**), reduced for smaller model limits. Provider limitations apply — see below |
+
+### Editing summaries by hand
+
+`/bc edit on` opens each generated summary in the editor before it is saved.
+`/bc edit next` does the same for only the next compaction of this session
+(in memory, not saved to settings), then turns review off again. Run it before
+`/compact` to tweak one summary. Saving stores your text; cancelling or saving
+empty keeps the generated one. Main TUI only, and skipped when the aborted turn
+is retried.
 
 ### Idle compaction
 

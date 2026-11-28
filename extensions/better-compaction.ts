@@ -72,6 +72,9 @@
  *   /bc report on|off         show / hide the post-compaction report message
  *                             (timing and cache read)
  *   /bc idle on|off           enable / disable idle compaction (main TUI only)
+ *   /bc edit on|off           open each generated summary in the editor to
+ *                             review/edit it before it is saved (main TUI only)
+ *   /bc edit next             review only the next summary, then turn it off
  *
  * /bc writes to the settings file that currently provides the
  * betterCompaction section (project file if it defines one, otherwise the
@@ -453,7 +456,15 @@ interface BetterCompactionSettings extends IdleCompactionSettings {
 	 * shared prefixes as bash brace expansions; "none" appends nothing.
 	 */
 	files?: "full" | "compact" | "none";
+	/**
+	 * Open the generated summary in the TUI editor before it is saved, so it
+	 * can be edited by hand. Main TUI sessions only; default false.
+	 */
+	reviewSummary?: boolean;
 }
+
+/** Sessions whose next compaction summary is opened for review (/bc edit next). */
+const reviewNextSessions = new Set<string>();
 
 function isObject(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1148,9 +1159,9 @@ export default function (pi: ExtensionAPI) {
 	// /bc — inspect and control this extension's options.
 	pi.registerCommand("bc", {
 		description:
-			"Better Compaction: /bc [on|off|thinking off|inherit|files full|compact|none|report on|off|idle on|off] — show or change compaction options",
+			"Better Compaction: /bc [on|off|thinking off|inherit|files full|compact|none|report on|off|idle on|off|edit on|off|next] — show or change compaction options",
 		getArgumentCompletions: (prefix) => {
-			const options = ["on", "off", "thinking", "files", "report", "idle"];
+			const options = ["on", "off", "thinking", "files", "report", "idle", "edit"];
 			const filtered = options.filter((o) => o.startsWith(prefix.toLowerCase()));
 			return filtered.length > 0
 				? filtered.map((o) => ({ value: o, label: o, description: "Better Compaction option" }))
@@ -1199,6 +1210,16 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify(`Better Compaction: idle compaction ${enabled ? "enabled" : "disabled"} (written to ${path}); idle timer: ${idleCompaction.status(ctx)}`);
 				return;
 			}
+			if (arg === "edit on" || arg === "edit off") {
+				const path = writeBetterCompactionSetting(ctx.cwd, { reviewSummary: arg === "edit on" });
+				ctx.ui.notify(`Better Compaction: summary review ${arg === "edit on" ? "enabled" : "disabled"} (written to ${path}; applies at the next compaction)`);
+				return;
+			}
+			if (arg === "edit next") {
+				reviewNextSessions.add(ctx.sessionManager.getSessionId());
+				ctx.ui.notify("Better Compaction: the next compaction summary will open for review, then review turns off again");
+				return;
+			}
 			if (arg.startsWith("thinking")) {
 				const value = arg.split(/\s+/)[1];
 				if (value !== "off" && value !== "inherit") {
@@ -1236,7 +1257,7 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			ctx.ui.notify(
-				"Better Compaction: usage: /bc [on|off|thinking off|inherit|files full|compact|none|report on|off|idle on|off]",
+				"Better Compaction: usage: /bc [on|off|thinking off|inherit|files full|compact|none|report on|off|idle on|off|edit on|off|next]",
 				"error",
 			);
 		},
@@ -1589,7 +1610,17 @@ export default function (pi: ExtensionAPI) {
 		} else if (filesMode !== "none") {
 			inventory = formatFileOperations(readFiles, modifiedFiles);
 		}
-		const summary = summaryText + inventory;
+		let summary = summaryText + inventory;
+		// Optional hand review (main TUI only; not when the aborted turn is retried).
+		const reviewSessionId = ctx.sessionManager.getSessionId();
+		if (
+			(settings.betterCompaction?.reviewSummary === true || reviewNextSessions.has(reviewSessionId)) &&
+			ctx.mode === "tui" && !event.willRetry
+		) {
+			reviewNextSessions.delete(reviewSessionId); // one-shot: consumed when the editor opens
+			const edited = await ctx.ui.editor("Review compaction summary (save to accept, cancel to keep as generated)", summary);
+			if (edited !== undefined && edited.trim() !== "") summary = edited;
+		}
 
 		// 6. Stash the report (measured on the final attempt — `timing` is
 		//    rewritten by every produce() call, so after the validation/retry
